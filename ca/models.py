@@ -6085,7 +6085,7 @@ class ChemicalCoA(models.Model):
         if self.is_approved and not getattr(self, "_allow_approval_write", False):
             raise ValidationError("Approved CoA assets are immutable.")
         try:
-            company = CompanyInfo.objects.first()
+            company = CompanyInfo.get_solo()
         except Exception:
             company = None
         image = create_logo_watermark(company.logo) if company and company.logo else None

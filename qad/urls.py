@@ -32,7 +32,7 @@ def manifest_json(request):
     try:
         from CompanyInfo.models import CompanyInfo
 
-        company = CompanyInfo.objects.order_by("pk").first()
+        company = CompanyInfo.get_solo()
         if company and company.logo:
             logo_url = request.build_absolute_uri(company.logo.url)
             logo_icon = {"src": logo_url, "purpose": "any"}

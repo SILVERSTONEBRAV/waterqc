@@ -1069,6 +1069,15 @@ class ModelRegistry:
     def clear_runtime(self, key: str):
         self._runtime.pop(key, None)
     def check_policy(self, request, action: str, entry: RegistryEntry):
+        capability = {
+            "create": "has_create",
+            "delete": "has_delete",
+            "bulk_delete": "has_bulk_delete",
+        }.get(action)
+        if capability and not entry.meta.get(capability, True):
+            from django.core.exceptions import PermissionDenied
+            raise PermissionDenied(f"Registry action '{action}' is disabled for {entry.meta['key']}.")
+
         if (
             getattr(request.user, "is_active", False)
             and getattr(request.user, "is_superuser", False)

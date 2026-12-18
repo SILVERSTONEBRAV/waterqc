@@ -549,7 +549,7 @@ def _get_company_profile() -> dict[str, Any]:
     try:
         from CompanyInfo.models import CompanyInfo
 
-        company = CompanyInfo.objects.first()
+        company = CompanyInfo.get_solo()
         if company is not None:
             for key, field in (("name", "name"), ("address", "address"), ("location", "location"), ("phone", "phone_number"), ("email", "email")):
                 value = getattr(company, field, None)

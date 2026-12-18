@@ -67,6 +67,12 @@ class CompanyInfoAdmin(nested_admin.NestedModelAdmin):
     inlines = [RegionalInfoInline]
     ordering = ("name",)
 
+    def has_add_permission(self, request):
+        return not CompanyInfo.objects.exists()
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
     def logo_preview(self, obj) -> SafeString:
         if obj.logo:
             return format_html(
