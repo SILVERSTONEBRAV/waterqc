@@ -16,6 +16,8 @@ def shift_context(request):
     context = {
         "current_plant": None,
         "current_shift": None,
+        "active_shift": None,
+        "current_shift_roster_date": None,
         "current_shift_supervisor": None,
         "is_handover_window_active": False,
         "handover_window_time": "",
@@ -24,6 +26,7 @@ def shift_context(request):
 
     user = getattr(request, "user", None)
     if not user or not user.is_authenticated:
+        request._sc_shift_context = {}
         return context
 
     # Exclude Home View (root URL '/' or url_name == 'home')
@@ -32,19 +35,24 @@ def shift_context(request):
     url_name = getattr(match, "url_name", "") if match else ""
 
     if path == "/" or url_name == "home":
+        request._sc_shift_context = {}
         return context
 
     try:
         shift_data = get_current_shift_data(user, request=request)
+        request._sc_shift_context = shift_data
         context.update({
             "current_plant": shift_data.get("plant"),
             "current_shift": shift_data.get("current_shift"),
+            "active_shift": shift_data.get("active_shift"),
+            "current_shift_roster_date": shift_data.get("roster_date"),
             "current_shift_supervisor": shift_data.get("supervisor"),
             "is_handover_window_active": shift_data.get("is_handover_window_active", False),
             "handover_window_time": shift_data.get("handover_window_time", ""),
             "next_shift": shift_data.get("next_shift"),
         })
     except Exception as exc:
+        request._sc_shift_context = {}
         logger.exception("Failed to resolve shift context: %s", exc)
 
     return context

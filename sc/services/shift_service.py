@@ -77,6 +77,38 @@ def ensure_default_shifts(plant: TreatmentPlant) -> List[Shift]:
     return created_shifts
 
 
+def get_active_shift_for_plant(treatment_plant_id, *, section_id=None, now=None):
+    """Return the real SC shift active now for this treatment plant.
+
+    ``section_id`` is accepted for existing callers, while shift identity stays
+    plant-wide like the SC header. Section scope is applied to roster members.
+    """
+    if not treatment_plant_id:
+        return None
+    now = now or timezone.now()
+    if timezone.is_naive(now):
+        now = timezone.make_aware(now)
+    now = timezone.localtime(now)
+    shift = Shift.get_shift_for_time(now, treatment_plant=treatment_plant_id)
+    if shift is None:
+        return None
+    return shift
+
+
+def get_roster_date_for_shift(shift, *, now=None):
+    """Use SC's shift-start date for overnight assignments after midnight."""
+    if shift is None:
+        return None
+    now = now or timezone.now()
+    if timezone.is_naive(now):
+        now = timezone.make_aware(now)
+    now = timezone.localtime(now)
+    roster_date = now.date()
+    if shift.is_overnight and now.time() < shift.end_time:
+        roster_date -= timedelta(days=1)
+    return roster_date
+
+
 def get_next_shift(current_shift: Shift, plant: TreatmentPlant) -> Optional[Shift]:
     """
     Finds the next shift following the current shift in rotation.
@@ -153,11 +185,18 @@ def get_current_shift_data(user, request=None) -> Dict[str, Any]:
     # 2. Ensure shifts exist
     shifts = ensure_default_shifts(plant)
 
-    # 3. Get current shift
+    # 3. Resolve the same active shift used by weekly-task and analyst
+    # eligibility. Keep the configured-shift fallback for header display only.
     now = timezone.localtime()
-    current_shift = Shift.get_shift_for_time(now, treatment_plant=plant)
+    section_id = getattr(user, "section_id", None)
+    active_shift = get_active_shift_for_plant(
+        plant.pk,
+        now=now,
+    )
+    current_shift = active_shift
     if not current_shift and shifts:
         current_shift = shifts[0]
+    roster_date = get_roster_date_for_shift(active_shift, now=now)
 
     # 4. Get next shift in rotation
     next_shift = get_next_shift(current_shift, plant) if current_shift else None
@@ -166,9 +205,10 @@ def get_current_shift_data(user, request=None) -> Dict[str, Any]:
     supervisor = None
     if current_shift:
         # Check if handover already occurred today
+        shift_date = roster_date or now.date()
         latest_handover = (
             ShiftHandover.objects
-            .filter(shift=current_shift, date=now.date())
+            .filter(shift=current_shift, date=shift_date)
             .order_by("-handed_over_at")
             .first()
         )
@@ -181,7 +221,7 @@ def get_current_shift_data(user, request=None) -> Dict[str, Any]:
             # Check shift assignment for today
             assignment = (
                 ShiftAssignment.objects
-                .filter(shift=current_shift, date=now.date(), is_deleted=False)
+                .filter(shift=current_shift, date=shift_date, is_deleted=False)
                 .exclude(supervisor=None)
                 .first()
             )
@@ -215,8 +255,12 @@ def get_current_shift_data(user, request=None) -> Dict[str, Any]:
         is_window_active = True
 
     return {
+        "now": now,
         "plant": plant,
         "current_shift": current_shift,
+        "active_shift": active_shift,
+        "roster_date": roster_date,
+        "section_id": section_id,
         "next_shift": next_shift,
         "supervisor": supervisor,
         "is_handover_window_active": is_window_active,

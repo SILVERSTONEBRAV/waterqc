@@ -1691,7 +1691,7 @@ class DashboardView(CaWanjalaMixin, TemplateView):
             "systematic_sampling": False,
             "manual_analyst_assignment": True,
             "automatic_analyst_assignment": True,
-            "automatic_assignment_delay_minutes": 30,
+            "automatic_assignment_delay_minutes": ChemicalAnalysisRequest.ASSIGNMENT_TIMEOUT_MINUTES,
             "stages": [
                 "REGISTER",
                 "RECEIVE",
@@ -2268,8 +2268,6 @@ class DashboardView(CaWanjalaMixin, TemplateView):
                 queues["completed"] += 1
 
         now = timezone.now()
-        assignment_deadline = timedelta(minutes=30)
-
         for request in requests:
             status = self._normalize_status(
                 getattr(request, "status", None)
@@ -2284,26 +2282,7 @@ class DashboardView(CaWanjalaMixin, TemplateView):
             assigned = self._request_has_assigned_analysts(request)
 
             if not assigned:
-                deadline = self._request_assignment_deadline(request)
-
-                if deadline:
-                    if deadline <= now:
-                        queues["assignment_overdue"] += 1
-                    else:
-                        queues["assignment_pending"] += 1
-                else:
-                    created_at = (
-                        getattr(request, "created_at", None)
-                        or getattr(request, "requested_at", None)
-                    )
-
-                    if created_at:
-                        deadline = created_at + assignment_deadline
-
-                        if deadline <= now:
-                            queues["assignment_overdue"] += 1
-                        else:
-                            queues["assignment_pending"] += 1
+                queues["assignment_overdue"] += 1
 
             deadline = self._request_deadline(request)
 
@@ -3961,7 +3940,7 @@ class DashboardView(CaWanjalaMixin, TemplateView):
                     "HIGH",
                     "ANALYST_ASSIGNMENT_OVERDUE",
                     "Analyst assignment overdue",
-                    "No analyst has been assigned within the 30-minute assignment window.",
+                    "No eligible owner of the Chemical Analysis weekly task is rostered on the active Shift Control shift.",
                     request,
                     self._request_assignment_deadline(
                         request
@@ -5015,6 +4994,7 @@ class DashboardView(CaWanjalaMixin, TemplateView):
         request,
     ):
         for field_name in (
+            "assignment_due_at",
             "assignment_deadline",
             "manual_assignment_deadline",
         ):
@@ -5040,7 +5020,9 @@ class DashboardView(CaWanjalaMixin, TemplateView):
             if value:
                 return (
                     self._aware(value)
-                    + timedelta(minutes=30)
+                    + timedelta(
+                        minutes=ChemicalAnalysisRequest.ASSIGNMENT_TIMEOUT_MINUTES
+                    )
                 )
 
         return None

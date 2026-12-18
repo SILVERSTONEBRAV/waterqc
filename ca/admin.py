@@ -219,7 +219,6 @@ class AssignmentFilter(SimpleListFilter):
 
         if self.value() == "overdue":
             return queryset.filter(
-                assignment_due_at__lt=timezone.now(),
                 assigned_analysts__isnull=True,
                 status=ChemicalAnalysisRequest.Status.PENDING,
             )
@@ -1494,7 +1493,7 @@ class ChemicalAnalysisRequestAdmin(
             )
         )
 
-    @admin.action(description="Run automatic assignment for due requests")
+    @admin.action(description="Run automatic assignment for pending requests")
     def run_due_auto_assignment(self, request, queryset):
         assigned = 0
         skipped = 0

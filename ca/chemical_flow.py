@@ -766,11 +766,12 @@ class AnalystAutoAssignmentTaskView(ChemicalWorkflowTaskView):
     def save_form(self, form):
         self.require_permission("ca.create_analysis_request")
         request = self.get_analysis_request()
-        if not request.assignment_overdue and not request.has_assigned_analysts:
-            raise ValidationError("Automatic analyst assignment is not yet due.")
         assigned = request.auto_assign_analysts_if_due()
         if not assigned.exists():
-            raise ValidationError("No scheduled chemical-analysis analyst is currently available for automatic assignment.")
+            raise ValidationError(
+                "No eligible owner of the Chemical Analysis weekly task is currently "
+                "rostered on the active Shift Control Laboratory shift."
+            )
         process = self.get_process()
         if process.status != ChemicalAnalysisProcess.WorkflowStatus.ASSIGNED:
             process.transition_to(
@@ -973,7 +974,11 @@ class StartAnalysisTaskView(ChemicalWorkflowTaskView):
             request.auto_assign_analysts_if_due()
             request.refresh_from_db()
         if not request.has_assigned_analysts:
-            raise ValidationError("No analyst is assigned to this analysis. Manual assignment may be made before the 30-minute automatic assignment deadline; after the deadline the system assigns the scheduled analyst automatically.")
+            raise ValidationError(
+                "No eligible Chemical Analysis weekly-task owner is rostered on the "
+                "active Shift Control Laboratory shift. Update the task owner or "
+                "active roster, then retry analyst assignment."
+            )
         if not process.is_authorized_analyst(self.request.user):
             raise PermissionDenied("You are not assigned to perform this chemical analysis.")
         process.move_to_analysis(performed_by=self.request.user)

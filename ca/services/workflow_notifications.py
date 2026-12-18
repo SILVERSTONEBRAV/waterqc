@@ -94,9 +94,15 @@ def notify_unassigned_analysis_request(analysis_request):
 
     now = timezone.now()
     dedupe_key = f"assignment-pending:{analysis_request.pk}"
+    batch_label = (
+        f"{batch.chemical.name} batch {batch.batch_number}"
+        if batch.chemical_id
+        else f"batch {batch.batch_number}"
+    )
     message = (
-        f"Assign an analyst to {batch.chemical.name} batch {batch.batch_number}."
-        if batch.chemical_id else f"Assign an analyst to batch {batch.batch_number}."
+        f"No eligible owner of the Chemical Analysis weekly task is rostered on "
+        f"the active Shift Control Laboratory shift for {batch_label}. Update the "
+        "weekly task owner or active roster."
     )
     changed = []
     reopened = []
@@ -244,10 +250,6 @@ def escalate_due_chemical_workflows(*, now=None):
             status=ChemicalAnalysisRequest.Status.PENDING,
             assigned_analysts__isnull=True,
         )
-        .filter(
-            Q(assignment_due_at__lte=now)
-            | Q(assignment_due_at__isnull=True, created_at__lte=now - timedelta(minutes=30))
-        )
         .select_related("batch", "batch__chemical")
         .distinct()
     )
@@ -276,8 +278,10 @@ def escalate_due_chemical_workflows(*, now=None):
                 alert_type="ca_assignment_escalation",
                 title="Chemical analysis has no assigned analyst",
                 message=(
-                    f"No scheduled analyst was available for {batch.chemical.name} "
-                    f"batch {batch.batch_number}. Assign an eligible analyst or update the duty roster."
+                    f"No owner of the Water Treatment Chemical Analysis weekly task "
+                    f"was rostered and available on the active Shift Control shift for "
+                    f"{batch.chemical.name} batch {batch.batch_number}. Update the task "
+                    "owner or active shift roster."
                 ),
                 url=f"/ca/requests/{request.pk}/assign-analyst/",
                 severity="high",

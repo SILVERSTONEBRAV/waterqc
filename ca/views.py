@@ -1650,14 +1650,21 @@ class ChemicalBatchCreateView(
                     "id": f"ca_assignment_pending_{analysis_request.pk}",
                     "type": "ca_assignment_pending",
                     "title": "Analysis request needs an analyst",
-                    "message": f"Assign an analyst to {self.object.chemical.name} batch {self.object.batch_number}.",
+                    "message": (
+                        "No eligible owner of the Chemical Analysis weekly task is "
+                        "rostered on the active Shift Control Laboratory shift for "
+                        f"{self.object.chemical.name} batch {self.object.batch_number}."
+                    ),
                     "url": reverse(
                         "ca:request-assign-analyst",
                         kwargs={"pk": analysis_request.pk},
                     ),
                 } if (
-                    self.is_ca_superuser()
-                    or user.has_perm("ca.create_analysis_request")
+                    not analysis_request.assigned_analysts.exists()
+                    and (
+                        self.is_ca_superuser()
+                        or user.has_perm("ca.create_analysis_request")
+                    )
                 ) else None),
                 "redirect_url": self.get_success_url(),
             })
@@ -1792,17 +1799,10 @@ class ChemicalAnalysisRequestListView(
             )
 
         elif assignment == "overdue":
-            deadline_field = getattr(
-                ChemicalAnalysisRequest,
-                "assignment_deadline",
-                None,
+            queryset = queryset.filter(
+                status=ChemicalAnalysisRequest.Status.PENDING,
+                assigned_analysts__isnull=True,
             )
-
-            if deadline_field is not None:
-                queryset = queryset.filter(
-                    assignment_deadline__lt=timezone.now(),
-                    assigned_analysts__isnull=True,
-                )
 
         query = self.request.GET.get("q")
 

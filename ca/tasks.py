@@ -6,8 +6,8 @@ from datetime import timedelta
 from celery import shared_task
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
-from django.db.models import Q
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from ca.models import ChemicalAnalysisProcess, ChemicalAnalysisRequest, ChemicalBatch
@@ -18,26 +18,20 @@ logger = logging.getLogger(__name__)
 
 @shared_task(name="ca.auto_assign_due_chemical_analysts")
 def auto_assign_due_chemical_analysts():
-    """Assign the current duty roster to pending requests whose grace period expired.
+    """Assign a current weekly-task owner who is present on the active shift.
 
-    The model method takes a row lock and is idempotent, so this task is safe
-    to run repeatedly and alongside workflow requests that check assignment.
+    Unassigned pending requests are rechecked every run so assignments made
+    after request creation take effect without waiting on a deadline.
     """
     now = timezone.now()
     due_requests = (
         ChemicalAnalysisRequest.objects
         .filter(
             status=ChemicalAnalysisRequest.Status.PENDING,
-            assigned_analysts__isnull=True,
         )
         .filter(
-            Q(assignment_due_at__lte=now)
-            | Q(
-                assignment_due_at__isnull=True,
-                created_at__lte=now - timedelta(
-                    minutes=ChemicalAnalysisRequest.ASSIGNMENT_TIMEOUT_MINUTES
-                ),
-            )
+            Q(assigned_analysts__isnull=True)
+            | Q(manual_assigned_at__isnull=True)
         )
         .select_related("batch", "batch__treatment_plant")
         .order_by("assignment_due_at", "pk")
@@ -50,9 +44,14 @@ def auto_assign_due_chemical_analysts():
     for request in due_requests.iterator(chunk_size=100):
         checked_count += 1
         try:
+            previous_ids = set(
+                request.assigned_analysts.values_list("pk", flat=True)
+            )
             assigned = request.auto_assign_analysts_if_due(now=now)
-            assigned_count += assigned.count()
-            if assigned.exists():
+            current_ids = set(assigned.values_list("pk", flat=True))
+            if current_ids != previous_ids:
+                assigned_count += len(current_ids)
+            if current_ids:
                 try:
                     process = request.analysis_process
                 except ChemicalAnalysisProcess.DoesNotExist:

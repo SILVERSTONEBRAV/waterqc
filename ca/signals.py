@@ -134,6 +134,18 @@ def notify_unassigned_analysis_request_on_save(sender, instance, raw=False, **kw
         return
     if instance.status != ChemicalAnalysisRequest.Status.PENDING or instance.assigned_analysts.exists():
         return
+    try:
+        # Attempt assignment before opening an alert. A current weekly task
+        # owner on the active SC shift should be assigned immediately instead
+        # of waiting for the delayed escalation job.
+        instance.auto_assign_analysts_if_due()
+    except Exception:
+        logger.exception(
+            "Immediate chemical analyst assignment failed for request %s",
+            instance.pk,
+        )
+    if instance.assigned_analysts.exists():
+        return
     from ca.services.workflow_notifications import notify_unassigned_analysis_request
 
     notify_unassigned_analysis_request(instance)

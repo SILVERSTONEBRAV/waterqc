@@ -713,16 +713,16 @@ class ChemicalAnalysisRequest(models.Model):
         auto_now=True,
     )
 
-    ASSIGNMENT_TIMEOUT_MINUTES = 30
+    ASSIGNMENT_TIMEOUT_MINUTES = 0
 
     assignment_due_at = models.DateTimeField(
         null=True,
         blank=True,
         db_index=True,
         help_text=(
-            "Time after which the system may automatically assign "
-            "the scheduled chemical-analysis analysts if no manual "
-            "assignment has been made."
+            "Compatibility timestamp retained for older records; automatic "
+            "assignment is attempted immediately from the weekly task and "
+            "active Shift Control roster."
         ),
     )
 
@@ -879,16 +879,9 @@ class ChemicalAnalysisRequest(models.Model):
 
     @property
     def assignment_overdue(self):
-        due_at = self.assignment_due_at
-        if due_at is None and self.created_at:
-            due_at = self.created_at + timedelta(
-                minutes=self.ASSIGNMENT_TIMEOUT_MINUTES
-            )
-        return (
-            self.assignment_pending
-            and due_at is not None
-            and timezone.now() >= due_at
-        )
+        # Assignment is attempted immediately when a request becomes pending.
+        # Keep the legacy property name for older workflow callers.
+        return self.assignment_pending
 
     @property
     def latest_checklist(self):
@@ -903,102 +896,12 @@ class ChemicalAnalysisRequest(models.Model):
             .first()
         )
 
-    def get_current_assigned_analysts(self):
-        """Return weekly task owners who are rostered on the active SC shift.
-
-        Weekly task ownership spans the whole task week. The SC roster is
-        checked separately for the current shift and roster date, so an owner
-        must satisfy both records even when the weekly task's anchor shift
-        differs from today's shift.
-        """
-        if not self.batch_id:
+    def get_current_assigned_analysts(self, *, now=None):
+        """Return eligible weekly owners who are present on the active SC shift."""
+        if not self.batch_id or not self.batch.treatment_plant_id:
             return get_user_model().objects.none()
 
-        from core.models import Section
-        from sc.models import Shift, ShiftAssignment, ShiftSectionRequirement
-        from weeklytasks.models import DailyTaskAssignment, WeeklyDutyTask
-
-        now = timezone.localtime()
-        plant_id = self.batch.treatment_plant_id
-        if not plant_id:
-            return get_user_model().objects.none()
-
-        laboratory_section = Section.objects.filter(
-            treatment_plant_id=plant_id,
-            name__iexact="Laboratory",
-            is_active=True,
-        ).order_by("pk").first()
-        if laboratory_section is None:
-            return get_user_model().objects.none()
-
-        active_shift = Shift.get_shift_for_time(now, treatment_plant=plant_id)
-        if active_shift is None or not ShiftSectionRequirement.objects.filter(
-            shift_id=active_shift.pk,
-            section_id=laboratory_section.pk,
-            section__is_active=True,
-        ).exists():
-            return get_user_model().objects.none()
-
-        roster_date = now.date()
-        if active_shift.is_overnight and now.time() < active_shift.end_time:
-            roster_date -= timedelta(days=1)
-
-        task_queryset = WeeklyDutyTask.objects.filter(
-            task_template__name__iexact=self.CHEMICAL_ANALYSIS_TASK_NAME,
-            task_template__is_active=True,
-            treatment_plant_id=plant_id,
-            section_id=laboratory_section.pk,
-            week__start_date__lte=roster_date,
-            week__end_date__gte=roster_date,
-            week__schedule__treatment_plant_id=F("treatment_plant_id"),
-            week__schedule__section_id=F("section_id"),
-            section__is_active=True,
-        )
-        if not task_queryset.exists():
-            return get_user_model().objects.none()
-
-        unavailable_supervisors = ShiftAssignment.objects.filter(
-            shift_id=active_shift.pk,
-            date=roster_date,
-            is_deleted=False,
-            temp_supervisor_id__isnull=False,
-            temp_supervisor_start__lte=now,
-            temp_supervisor_end__gt=now,
-        ).values("temp_supervisor_id")
-        on_shift_users = ShiftAssignment.objects.filter(
-            shift_id=active_shift.pk,
-            date=roster_date,
-            is_deleted=False,
-            shift__is_deleted=False,
-            staff__is_active=True,
-            staff__assigned_treatment_plant_id=plant_id,
-            staff__section_id=laboratory_section.pk,
-            attendance_status__in=(
-                ShiftAssignment.ATTENDANCE_PRESENT,
-                ShiftAssignment.ATTENDANCE_LATE,
-            ),
-        ).exclude(
-            staff_id__in=unavailable_supervisors,
-        ).values("staff_id")
-
-        weekly_task_owners = DailyTaskAssignment.objects.filter(
-            task__in=task_queryset,
-            date__gte=F("task__week__start_date"),
-            date__lte=F("task__week__end_date"),
-            user_id__in=on_shift_users,
-            user__is_active=True,
-            user__assigned_treatment_plant_id=plant_id,
-            user__section_id=laboratory_section.pk,
-        ).values_list("user_id", flat=True).distinct()
-
-        candidates = self.eligible_analysts(
-            get_user_model().objects.filter(
-                pk__in=weekly_task_owners,
-                is_active=True,
-                assigned_treatment_plant_id=plant_id,
-                section_id=laboratory_section.pk,
-            )
-        )
+        candidates = self.eligible_analysts(now=now)
         return candidates.annotate(
             active_ca_workload=Count(
                 "performed_chemical_analysis_processes",
@@ -1012,47 +915,29 @@ class ChemicalAnalysisRequest(models.Model):
             )
         ).order_by("active_ca_workload", "last_name", "first_name", "username")
 
-    def eligible_analysts(self, queryset=None):
-        """Filter analysts by the permissions required to perform CA analysis."""
-        User = get_user_model()
-        if queryset is None:
-            queryset = User.objects.filter(is_active=True)
-        queryset = queryset.filter(is_active=True)
+    def eligible_analysts(self, queryset=None, *, now=None):
+        """Return analysts eligible by permissions, weekly duty and active shift."""
+        from ca.analyst_eligibility import eligible_chemical_analysts
+        from weeklytasks.services.chemical_analysis import current_chemical_analysis_task_assignments
 
-        # Use EXISTS subqueries for each required permission instead of nested
-        # IN (...SELECT pk...) sub-selects.  EXISTS short-circuits on the
-        # first matching row and lets PostgreSQL use covering indexes on the
-        # auth permission / group-permission tables, shrinking this lookup
-        # from several seconds to single-digit milliseconds.
-        # We go through User's forward relations (groups__permissions and
-        # user_permissions) to avoid relying on the custom reverse accessor
-        # name that the accounts app assigns to the M2M through table.
-        from django.db.models import Exists, OuterRef
-        User = get_user_model()
-
-        for codename in (
-            "start_chemical_analysis",
-            "record_chemical_result",
-            "complete_receiving_checklist",
-            "complete_chemical_analysis",
-        ):
-            has_perm = User.objects.filter(
-                pk=OuterRef("pk"),
-            ).filter(
-                Q(
-                    groups__permissions__content_type__app_label="ca",
-                    groups__permissions__codename=codename,
-                )
-                | Q(
-                    user_permissions__content_type__app_label="ca",
-                    user_permissions__codename=codename,
-                )
-            )
-            queryset = queryset.filter(
-                Q(is_superuser=True) | Exists(has_perm)
-            )
-
-        return queryset.distinct()
+        plant_id = (
+            self.batch.treatment_plant_id
+            if self.batch_id and self.batch.treatment_plant_id
+            else None
+        )
+        candidates = eligible_chemical_analysts(
+            queryset,
+            treatment_plant_id=plant_id,
+        )
+        if not plant_id:
+            return candidates.none()
+        current_assignments = current_chemical_analysis_task_assignments(
+            treatment_plant_id=plant_id,
+            now=now,
+        )
+        return candidates.filter(
+            pk__in=current_assignments.values("user_id"),
+        ).distinct()
 
     @staticmethod
     def _specification_snapshot_item(specification):
@@ -1198,7 +1083,26 @@ class ChemicalAnalysisRequest(models.Model):
 
                 user_ids.append(user_obj.pk)
 
-        now = timezone.now()
+        assignment_now = timezone.now()
+        if self.batch_id and self.batch.treatment_plant_id:
+            available_ids = set(
+                self.get_current_assigned_analysts(now=assignment_now)
+                .values_list("pk", flat=True)
+            )
+            unavailable_ids = set(user_ids) - available_ids
+            if unavailable_ids:
+                unavailable_names = list(
+                    get_user_model().objects.filter(pk__in=unavailable_ids)
+                    .order_by("last_name", "first_name", "username")
+                    .values_list("username", flat=True)
+                )
+                raise ValidationError(
+                    "Analysts must own the current Chemical Analysis weekly task "
+                    "and be rostered on the active SC Laboratory shift. Not available: "
+                    + ", ".join(unavailable_names)
+                )
+
+        now = assignment_now
         self._ca_assignment_actor = assigned_by if manual else None
         try:
             self.assigned_analysts.set(sorted(set(user_ids)))
@@ -1241,15 +1145,14 @@ class ChemicalAnalysisRequest(models.Model):
         return self
 
     def auto_assign_analysts_if_due(self, *, now=None):
-        """Automatically assign the scheduled analysts after 30 minutes.
-
-        Manual assignments always take precedence. The method is idempotent
-        and safe to call repeatedly from a periodic Celery task.
-        """
+        """Immediately assign a weekly Chemical Analysis owner on the active shift."""
         if not self.pk:
             return get_user_model().objects.none()
 
         now = now or timezone.now()
+        if timezone.is_naive(now):
+            now = timezone.make_aware(now)
+        now = timezone.localtime(now)
 
         with transaction.atomic():
             request = (
@@ -1262,29 +1165,36 @@ class ChemicalAnalysisRequest(models.Model):
                 return request.assigned_analysts.all()
 
             if request.assigned_analysts.exists():
-                return request.assigned_analysts.all()
-
-            if request.assignment_due_at is None and request.created_at:
-                request.assignment_due_at = (
-                    request.created_at
-                    + timedelta(minutes=request.ASSIGNMENT_TIMEOUT_MINUTES)
+                # Manual assignments remain explicit. Automatic or legacy
+                # assignments are retained only while both weekly ownership
+                # and current-shift roster eligibility still hold.
+                if request.manual_assigned_at:
+                    return request.assigned_analysts.all()
+                assigned_ids = set(
+                    request.assigned_analysts.values_list("pk", flat=True)
                 )
-                request.save(update_fields=["assignment_due_at", "updated_at"])
+                current_ids = set(
+                    request.get_current_assigned_analysts(now=now)
+                    .values_list("pk", flat=True)
+                )
+                if assigned_ids and assigned_ids.issubset(current_ids):
+                    return request.assigned_analysts.all()
+                request.assigned_analysts.clear()
+                request.auto_assigned_at = None
+                type(request).objects.filter(pk=request.pk).update(
+                    auto_assigned_at=None,
+                    updated_at=now,
+                )
 
-            if request.assignment_due_at is None or now < request.assignment_due_at:
-                return request.assigned_analysts.all()
-
-            # Send the request to a small qualified team rather than every
-            # person on the active duty roster. Least-loaded analysts are
-            # already ordered first by get_current_assigned_analysts().
-            analysts = request.get_current_assigned_analysts()[: self.MAX_AUTO_ASSIGNED_ANALYSTS]
-
-            if not analysts.exists():
-                return request.assigned_analysts.all()
-
-            request.assigned_analysts.set(
-                analysts.values_list("pk", flat=True)
+            analysts = request.get_current_assigned_analysts(now=now)
+            analyst_ids = list(
+                analysts[: self.MAX_AUTO_ASSIGNED_ANALYSTS]
+                .values_list("pk", flat=True)
             )
+            if not analyst_ids:
+                return request.assigned_analysts.all()
+
+            request.assigned_analysts.set(analyst_ids)
 
             request.auto_assigned_at = now
             request.save(
@@ -1297,11 +1207,7 @@ class ChemicalAnalysisRequest(models.Model):
             return request.assigned_analysts.all()
 
     def populate_assigned_analysts(self):
-        """Backward-compatible entry point.
-
-        It intentionally performs no immediate assignment. Automatic
-        assignment is only permitted once the 30-minute deadline expires.
-        """
+        """Backward-compatible immediate assignment entry point."""
         return self.auto_assign_analysts_if_due()
 
     def is_assigned_analyst(self, user):
@@ -5539,7 +5445,7 @@ class ChemicalCoA(models.Model):
                 f"{label}: {value} ({status})"
             )
 
-        return "\n".join(lines)
+        return "\r\n".join(lines)
 
     def auto_populate(self, force=False):
         if not self.batch_id:

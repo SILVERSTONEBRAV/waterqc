@@ -12,15 +12,10 @@
         <p>
             {% if analysis_request.auto_assigned_at %}
                 <strong>Automatic assignment has already run.</strong>
-                The scheduled analyst team was assigned {{ analysis_request.auto_assigned_at|date:"d M Y, H:i" }}.
+                The matching analyst was assigned {{ analysis_request.auto_assigned_at|date:"d M Y, H:i" }}.
             {% else %}
-                <strong>The 30-minute automatic assignment fallback remains active.</strong>
-                If the request has no analysts when its window expires, the system assigns the scheduled analysts
-            {% endif %}
-            {% if analysis_request.assignment_due_at %}
-                (deadline <time datetime="{{ analysis_request.assignment_due_at|date:'c' }}">{{ analysis_request.assignment_due_at|date:"d M Y, H:i" }}</time>).
-            {% else %}
-                30 minutes after request creation.
+                <strong>Automatic assignment checks the active shift and this week's Chemical Analysis task.</strong>
+                A qualified weekly-task owner is assigned when they are rostered and available on the active shift
             {% endif %}
         </p>
     </aside>
@@ -37,7 +32,7 @@
         </div>
         <fieldset class="ca-assignment-fieldset">
             <legend>Choose one or more analysts <span class="ca-assignment-count" data-ca-analyst-visible-count>{{ form.analyst_count }}</span></legend>
-            <p class="ca-assignment-help">Active users at this plant who have the required permissions directly or through a Django group are listed. Eligible analysts from any section can be assigned.</p>
+            <p class="ca-assignment-help">Only active Laboratory analysts with the required permissions who own this week's Chemical Analysis task and are rostered on the active Shift Control shift can be assigned.</p>
             {% if form.analyst_count %}
                 <label class="ca-assignment-search">
                     <span class="ca-assignment-visually-hidden">Search eligible analysts</span>
@@ -50,7 +45,7 @@
                     {{ form.analysts }}
                     <p class="ca-assignment-no-match" data-ca-analyst-no-match hidden>No eligible analysts match that search.</p>
                 {% else %}
-                    <p class="ca-assignment-empty">No active users with the required chemical-analysis permissions are available for this treatment plant.</p>
+                    <p class="ca-assignment-empty">No eligible owner of this week's Chemical Analysis task is currently rostered on the active Laboratory shift.</p>
                 {% endif %}
             </div>
             {% for error in form.analysts.errors %}<p class="ca-assignment-error" role="alert">{{ error }}</p>{% endfor %}
