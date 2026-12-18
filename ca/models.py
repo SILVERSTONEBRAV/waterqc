@@ -32,7 +32,7 @@ from .services.formulas import (
 )
 
 from .services.policies import require_ca_actor
-from .utils.coa_pdf import create_celestial_watermark
+from .utils.coa_pdf import create_celestial_watermark, create_logo_watermark
 
 logger = logging.getLogger(__name__)
 
@@ -4755,11 +4755,39 @@ class ChemicalAnalysisInput(models.Model):
 
 
 
+class ChemicalCoACertificateSequence(models.Model):
+    year = models.PositiveSmallIntegerField(unique=True)
+    last_number = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ["year"]
+
+
+@transaction.atomic
+def _next_chemical_coa_certificate_number(issued_on=None):
+    issued_on = issued_on or timezone.now()
+    if timezone.is_aware(issued_on):
+        issued_on = timezone.localtime(issued_on)
+    year = issued_on.year
+
+    sequence, _created = ChemicalCoACertificateSequence.objects.get_or_create(year=year)
+    sequence = ChemicalCoACertificateSequence.objects.select_for_update().get(pk=sequence.pk)
+    sequence.last_number += 1
+    sequence.save(update_fields=["last_number"])
+    return f"NCWSC/MD/QAD/04/FORM1/{year % 100:02d}/{sequence.last_number:03d}"
+
+
 class ChemicalCoA(models.Model):
     batch = models.OneToOneField(
         "ChemicalBatch",
         on_delete=models.CASCADE,
         related_name="coa",
+    )
+    certificate_number = models.CharField(
+        max_length=50,
+        unique=True,
+        blank=True,
+        editable=False,
     )
     title = models.CharField(
         max_length=255,
@@ -5295,6 +5323,7 @@ class ChemicalCoA(models.Model):
         content = {
             "version": self.hash_version,
             "batch_id": self.batch_id or "",
+            "certificate_number": self.certificate_number or "",
             "sample_id": self.sample_id or "",
             "title": self.title or "",
             "chemical_name": self.chemical_name or "",
@@ -5375,9 +5404,10 @@ class ChemicalCoA(models.Model):
             return digest.hexdigest()
 
         return {
-            "schema": "chemical-coa/v1",
+            "schema": "chemical-coa/v2",
             "coa_id": self.pk,
             "batch_id": self.batch_id,
+            "certificate_number": self.certificate_number or "",
             "sample_id": self.sample_id or "",
             "title": self.title or "",
             "coa_header": self.coa_header or "",
@@ -5859,6 +5889,8 @@ class ChemicalCoA(models.Model):
         if batch.status != ChemicalBatch.Status.APPROVED:
             raise ValidationError("The chemical batch must be approved before the CoA can be approved.")
 
+        if not self.certificate_number:
+            self.certificate_number = _next_chemical_coa_certificate_number()
         self.auto_populate()
         if not self.watermark:
             self.generate_watermark()
@@ -5866,7 +5898,7 @@ class ChemicalCoA(models.Model):
         self.remarks = self.generate_remarks()
         self.approved_by = approved_by
         self.approved_on = timezone.now()
-        self.hash_version = 5
+        self.hash_version = 6
         self.approved_payload = self.build_approved_payload(
             approved_by=approved_by,
             approved_on=self.approved_on,
@@ -5879,7 +5911,7 @@ class ChemicalCoA(models.Model):
                 update_fields=[
                     "chemical_name", "supplier_name", "quantity", "delivered_to",
                     "delivery_date", "delivery_note_number", "sampling_date",
-                    "analysis_date", "coa_header", "coa_footer", "watermark", "results_summary",
+                    "analysis_date", "certificate_number", "coa_header", "coa_footer", "watermark", "results_summary",
                     "remarks", "approved_by", "approved_on", "approved_payload",
                     "verified_hash", "hash_version", "updated_at",
                 ],
@@ -6049,12 +6081,18 @@ class ChemicalCoA(models.Model):
         return self.generate_watermark()
 
     def generate_watermark(self):
-        """Create a generated watermark asset without recursively saving the CoA."""
+        """Freeze a faded company-logo watermark without recursively saving the CoA."""
         if self.is_approved and not getattr(self, "_allow_approval_write", False):
             raise ValidationError("Approved CoA assets are immutable.")
-        image = create_celestial_watermark(
-            text=f"CONTROLLED LABORATORY DOCUMENT · {self.sample_id or self.pk or 'DRAFT'}"
-        )
+        try:
+            company = CompanyInfo.objects.first()
+        except Exception:
+            company = None
+        image = create_logo_watermark(company.logo) if company and company.logo else None
+        if image is None:
+            image = create_celestial_watermark(
+                text=f"CONTROLLED LABORATORY DOCUMENT · {self.sample_id or self.pk or 'DRAFT'}"
+            )
         buffer = BytesIO()
         image.save(buffer, format="PNG", optimize=True)
         buffer.seek(0)
@@ -6138,6 +6176,7 @@ class ChemicalCoA(models.Model):
         return {
             "coa_id": self.pk,
             "batch_id": self.batch_id,
+            "certificate_number": self.certificate_number,
             "sample_id": self.sample_id,
             "chemical_name": self.chemical_name,
             "approved": self.is_approved,
@@ -6151,6 +6190,7 @@ class ChemicalCoA(models.Model):
             "integrity": self.integrity_status,
         }
 
+    @transaction.atomic
     def save(
         self,
         *args,
@@ -6160,12 +6200,20 @@ class ChemicalCoA(models.Model):
         generate_assets=False,
         **kwargs,
     ):
+        if not self.certificate_number:
+            self.certificate_number = _next_chemical_coa_certificate_number(
+                self.date_of_report or timezone.now()
+            )
+            if kwargs.get("update_fields") is not None:
+                kwargs["update_fields"] = set(kwargs["update_fields"]) | {"certificate_number"}
+
         update_fields = kwargs.get(
             "update_fields"
         )
 
         protected_fields = {
                 "batch",
+                "certificate_number",
                 "title",
                 "coa_header",
                 "coa_footer",

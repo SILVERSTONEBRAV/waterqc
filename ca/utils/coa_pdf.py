@@ -7,7 +7,7 @@ from io import BytesIO
 from typing import Any
 
 import qrcode
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_LEFT
 from reportlab.lib.pagesizes import A4
@@ -476,6 +476,93 @@ def _image_to_reader(
     return None
 
 
+def create_logo_watermark(logo, opacity: float = 0.16) -> Image.Image | None:
+    """Build a large, softly faded watermark from the configured company logo."""
+    if not logo:
+        return None
+    try:
+        with logo.open("rb") as source:
+            image = Image.open(source).convert("RGBA")
+        image.thumbnail((1800, 1400), Image.Resampling.LANCZOS)
+        pixels = image.load()
+        for y in range(image.height):
+            for x in range(image.width):
+                red, green, blue, alpha = pixels[x, y]
+                if min(red, green, blue) > 242 and max(red, green, blue) - min(red, green, blue) < 18:
+                    alpha = 0
+                else:
+                    alpha = round(alpha * opacity)
+                pixels[x, y] = (red, green, blue, alpha)
+        return image
+    except Exception:
+        return None
+
+
+_CERTIFICATE_BACKGROUND: bytes | None = None
+
+
+def _certificate_brand_background() -> ImageReader:
+    """Make a subtle, print-friendly spiral using Nairobi Water brand colors."""
+    global _CERTIFICATE_BACKGROUND
+    if _CERTIFICATE_BACKGROUND is None:
+        width, height = 1240, 1754
+        background = Image.new("RGBA", (width, height), (255, 255, 255, 255))
+        ribbons = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(ribbons)
+        palette = ((21, 128, 61), (0, 184, 217), (242, 169, 0), (37, 99, 235))
+
+        def gradient_color(progress: float) -> tuple[int, int, int]:
+            position = (progress % 1.0) * len(palette)
+            index = int(position)
+            fraction = position - index
+            first, second = palette[index], palette[(index + 1) % len(palette)]
+            return tuple(round(a + (b - a) * fraction) for a, b in zip(first, second))
+
+        for offset, turns, alpha, line_width in ((0.0, 2.7, 24, 104), (0.54, 2.35, 15, 58)):
+            points = []
+            steps = 420
+            for step in range(steps + 1):
+                progress = step / steps
+                angle = progress * turns * math.tau + offset
+                radius = 22 + progress * math.hypot(width, height) * 0.56
+                points.append((width * 0.5 + math.cos(angle) * radius, height * 0.49 + math.sin(angle) * radius * 0.88))
+            for step, (start, end) in enumerate(zip(points, points[1:])):
+                draw.line((start, end), fill=(*gradient_color(step / steps), alpha), width=line_width, joint="curve")
+
+        background = Image.alpha_composite(background, ribbons.filter(ImageFilter.GaussianBlur(56)))
+        buffer = BytesIO()
+        background.convert("RGB").save(buffer, format="JPEG", quality=91, optimize=True)
+        _CERTIFICATE_BACKGROUND = buffer.getvalue()
+    return ImageReader(BytesIO(_CERTIFICATE_BACKGROUND))
+
+
+def _get_company_profile() -> dict[str, Any]:
+    profile = {
+        "name": "NAIROBI CITY WATER & SEWERAGE COMPANY",
+        "address": "",
+        "location": "",
+        "phone": "",
+        "email": "",
+        "logo_reader": None,
+        "watermark_reader": None,
+    }
+    try:
+        from CompanyInfo.models import CompanyInfo
+
+        company = CompanyInfo.objects.first()
+        if company is not None:
+            for key, field in (("name", "name"), ("address", "address"), ("location", "location"), ("phone", "phone_number"), ("email", "email")):
+                value = getattr(company, field, None)
+                if value:
+                    profile[key] = str(value).strip()
+            if company.logo and getattr(company.logo, "name", ""):
+                profile["logo_reader"] = _image_to_reader(company.logo)
+                profile["watermark_reader"] = _image_to_reader(create_logo_watermark(company.logo))
+    except Exception:
+        pass
+    return profile
+
+
 def _paragraph(
     text: Any,
     width: float,
@@ -674,7 +761,13 @@ def _draw_card(
     fill=WHITE,
     stroke=BORDER,
     radius=7,
+    fill_alpha=0.86,
 ):
+    c.saveState()
+    try:
+        c.setFillAlpha(fill_alpha)
+    except Exception:
+        pass
     c.setFillColor(fill)
     c.setStrokeColor(stroke)
     c.setLineWidth(0.55)
@@ -688,6 +781,7 @@ def _draw_card(
         stroke=1,
         fill=1,
     )
+    c.restoreState()
 
 
 def _draw_metric(
@@ -989,6 +1083,10 @@ def _load_watermark(
     coa,
     watermark,
 ):
+    company_watermark = _get_company_profile().get("watermark_reader")
+    if company_watermark:
+        return company_watermark
+
     reader = _image_to_reader(
         watermark
     )
@@ -1041,31 +1139,19 @@ def _draw_watermark(
     c.saveState()
 
     try:
-        c.setFillAlpha(0.10)
+        source_width, source_height = reader.getSize()
+        scale = min(470 / source_width, 470 / source_height)
+        width, height = source_width * scale, source_height * scale
+        c.drawImage(
+            reader,
+            (PAGE_WIDTH - width) / 2,
+            (PAGE_HEIGHT - height) / 2 - 8,
+            width=width,
+            height=height,
+            mask="auto",
+        )
     except Exception:
         pass
-
-    size = 250
-
-    for x in range(
-        -100,
-        int(PAGE_WIDTH) + 250,
-        250,
-    ):
-        for y in range(
-            -100,
-            int(PAGE_HEIGHT) + 250,
-            250,
-        ):
-            c.drawImage(
-                reader,
-                x,
-                y,
-                width=size,
-                height=size,
-                preserveAspectRatio=True,
-                mask="auto",
-            )
 
     c.restoreState()
 
@@ -1099,6 +1185,7 @@ def _draw_header(
     coa,
 ):
     margin = 42
+    company = _get_company_profile()
 
     _draw_top_accent(c)
 
@@ -1153,7 +1240,7 @@ def _draw_header(
     c.drawString(
         margin + 14,
         PAGE_HEIGHT - 35,
-        "NAIROBI CITY WATER & SEWERAGE COMPANY",
+        company["name"],
     )
 
     c.setFont(
@@ -1170,6 +1257,28 @@ def _draw_header(
         PAGE_HEIGHT - 48,
         _safe(header),
     )
+
+    contact_parts = [
+        part for part in (
+            company.get("address"),
+            company.get("location"),
+            f"Tel: {company['phone']}" if company.get("phone") else "",
+        ) if part
+    ]
+    if contact_parts:
+        contact_text = " · ".join(contact_parts)
+        original_contact_text = contact_text
+        while contact_text and pdfmetrics.stringWidth(contact_text, BODY_FONT, 5.7) > 250:
+            contact_text = contact_text[:-1]
+        if len(contact_text) < len(original_contact_text):
+            contact_text = contact_text.rstrip(" ·") + "..."
+        c.setFillColor(colors.HexColor("#C6D6EA"))
+        c.setFont(BODY_FONT, 5.7)
+        c.drawString(margin + 14, PAGE_HEIGHT - 62, contact_text)
+    if company.get("email"):
+        c.setFillColor(colors.HexColor("#C6D6EA"))
+        c.setFont(BODY_FONT, 5.7)
+        c.drawString(margin + 14, PAGE_HEIGHT - 73, company["email"])
 
     c.setFillColor(WHITE)
     c.setFont(
@@ -1226,11 +1335,7 @@ def _draw_certificate_identity(
     values = (
         (
             "CERTIFICATE ID",
-            (
-                f"COA-{coa.pk:06d}"
-                if coa.pk
-                else "COA-PENDING"
-            ),
+            _safe(getattr(coa, "certificate_number", None), "CERTIFICATE NUMBER PENDING"),
         ),
         (
             "SAMPLE ID",
@@ -2261,11 +2366,7 @@ def _draw_footer(
         5.8,
     )
 
-    certificate_id = (
-        f"COA-{coa.pk:06d}"
-        if coa.pk
-        else "COA-PENDING"
-    )
+    certificate_id = _safe(getattr(coa, "certificate_number", None), "CERTIFICATE NUMBER PENDING")
 
     sample_id = _safe(
         coa.sample_id,
@@ -2299,6 +2400,19 @@ def _begin_page(
     watermark_reader,
     page_number,
 ):
+    c.saveState()
+    c.setFillColor(WHITE)
+    c.rect(0, 0, PAGE_WIDTH, PAGE_HEIGHT, stroke=0, fill=1)
+    c.drawImage(
+        _certificate_brand_background(),
+        0,
+        0,
+        width=PAGE_WIDTH,
+        height=PAGE_HEIGHT,
+        mask="auto",
+    )
+    c.restoreState()
+
     _draw_watermark(
         c,
         watermark_reader,
@@ -2356,7 +2470,7 @@ def generate_coa_pdf(
     )
 
     pdf.setSubject(
-        f"Chemical CoA - {_safe(coa.sample_id)}"
+        f"Chemical CoA {_safe(getattr(coa, 'certificate_number', None), 'PENDING')} - {_safe(coa.sample_id)}"
     )
 
     pdf.setCreator(

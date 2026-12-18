@@ -188,7 +188,7 @@
                 <tr>
                     <td>
                         <div class="ca-sample-cell">
-                            <span class="ca-sample-id"><i class="fa fa-award"></i> {{ c.coa_number|default:c.pk }}</span>
+                            <span class="ca-sample-id"><i class="fa fa-award"></i> {{ c.certificate_number|default:"Certificate number pending" }}</span>
                             <span class="ca-sub-note">Treatment Plant Scope: {{ plant_context.plant_name }}</span>
                         </div>
                     </td>

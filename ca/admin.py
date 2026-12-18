@@ -2483,6 +2483,7 @@ class ChemicalCoAAdmin(
     search_fields = (
         "chemical_name",
         "supplier_name",
+        "certificate_number",
         "delivery_note_number",
         "batch__sample_id",
         "batch__batch_number",
@@ -2506,6 +2507,7 @@ class ChemicalCoAAdmin(
         "approved_by",
     )
     readonly_fields = (
+        "certificate_number",
         "chemical_name",
         "supplier_name",
         "quantity",
@@ -2543,6 +2545,7 @@ class ChemicalCoAAdmin(
             {
                 "fields": (
                     "batch",
+                    "certificate_number",
                     "sample_id",
                     "title",
                 )
@@ -2623,8 +2626,8 @@ class ChemicalCoAAdmin(
     @admin.display(description="CoA")
     def coa_identifier(self, obj):
         return format_html(
-            "<strong>CoA #{}</strong>",
-            obj.pk,
+            "<strong>{}</strong>",
+            obj.certificate_number or "Certificate number pending",
         )
 
     @admin.display(description="Sample")

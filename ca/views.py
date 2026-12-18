@@ -3062,8 +3062,9 @@ class ChemicalCoADetailView(
 
     @staticmethod
     def _certificate_number(coa):
-        if coa.pk:
-            return f"COA-{coa.pk:06d}"
+        certificate_number = getattr(coa, "certificate_number", None)
+        if certificate_number:
+            return certificate_number
 
         sample_id = getattr(
             coa,
@@ -3072,9 +3073,9 @@ class ChemicalCoADetailView(
         )
 
         if sample_id:
-            return f"COA-{sample_id}"
+            return f"CERTIFICATE NUMBER PENDING · {sample_id}"
 
-        return "COA-DRAFT"
+        return "CERTIFICATE NUMBER PENDING"
 
     @staticmethod
     def _build_traceability(coa):

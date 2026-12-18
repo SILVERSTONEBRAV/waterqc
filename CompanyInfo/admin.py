@@ -56,12 +56,13 @@ class CompanyInfoAdmin(nested_admin.NestedModelAdmin):
         "address",
         "location",
         "phone_number",
+        "email",
         "telephone",
         "motto",
         'favicon',
         "logo_preview",
     )
-    search_fields = ("name", "address", "location", "phone_number")
+    search_fields = ("name", "address", "location", "phone_number", "email")
     readonly_fields = ("slug", "logo_preview")
     inlines = [RegionalInfoInline]
     ordering = ("name",)

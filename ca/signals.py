@@ -608,6 +608,7 @@ def _generate_coa_assets(instance: ChemicalCoA, *, force=False):
 
             if not qr_exists or force:
                 qr_data = (
+                    f"Certificate Number: {instance.certificate_number} | "
                     f"COA ID: {instance.pk} | "
                     f"Batch: {sample_id} | "
                     f"Verified Hash: "

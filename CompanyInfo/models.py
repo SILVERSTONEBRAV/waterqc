@@ -17,6 +17,7 @@ class CompanyInfo(TimestampedModel):
     address = models.CharField(max_length=255)
     location = models.CharField(max_length=255)
     phone_number = models.CharField(max_length=50)
+    email = models.EmailField(blank=True)
     telephone = models.CharField(max_length=50, blank=True)
     motto = models.CharField(max_length=255, blank=True)
     logo = models.ImageField(upload_to='company/logo/', null=True, blank=True)

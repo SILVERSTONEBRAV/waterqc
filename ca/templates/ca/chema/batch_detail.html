@@ -139,6 +139,7 @@
                 {% elif stage.key == "certificate" %}
                     <div class="ca-workflow-facts">
                         <div><span>Sample reference</span><strong>{{ coa.sample_id|default:"Not generated" }}</strong></div>
+                        <div><span>Certificate number</span><strong>{{ coa.certificate_number|default:"Pending" }}</strong></div>
                         <div><span>Certificate status</span><strong>{{ coa.generation_status|default:"Pending" }}</strong></div>
                         <div><span>Generated</span><strong>{{ coa.date_of_report|date:"d M Y H:i"|default:"—" }}</strong></div>
                         <div><span>Approved</span><strong>{{ coa.approved_on|date:"d M Y H:i"|default:"Pending" }}</strong></div>

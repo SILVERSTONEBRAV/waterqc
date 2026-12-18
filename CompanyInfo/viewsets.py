@@ -39,7 +39,7 @@ class BaseViewSet(viewsets.ModelViewSet):
 class CompanyInfoViewSet(BaseViewSet):
     queryset = CompanyInfo.objects.all()
     serializer_class = CompanyInfoSerializer
-    search_fields = ["name", "address", "location", "phone_number"]
+    search_fields = ["name", "address", "location", "phone_number", "email"]
     filterset_fields = ["name", "location"]
 
     @action(detail=True, methods=["get"])
