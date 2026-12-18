@@ -904,98 +904,101 @@ class ChemicalAnalysisRequest(models.Model):
         )
 
     def get_current_assigned_analysts(self):
-        """Return analysts currently scheduled for this task.
+        """Return weekly task owners who are rostered on the active SC shift.
 
-        This method only discovers the roster. It never changes the
-        request's manual assignments.
+        Weekly task ownership spans the whole task week. The SC roster is
+        checked separately for the current shift and roster date, so an owner
+        must satisfy both records even when the weekly task's anchor shift
+        differs from today's shift.
         """
         if not self.batch_id:
             return get_user_model().objects.none()
 
+        from core.models import Section
+        from sc.models import Shift, ShiftAssignment, ShiftSectionRequirement
         from weeklytasks.models import DailyTaskAssignment, WeeklyDutyTask
 
         now = timezone.localtime()
-        current_date = now.date()
-        current_time = now.time()
-
         plant_id = self.batch.treatment_plant_id
         if not plant_id:
             return get_user_model().objects.none()
 
-        section_id = getattr(self.batch, "section_id", None)
-        task_queryset = (
-            WeeklyDutyTask.objects
-            .filter(
-                task_template__name__iexact=self.CHEMICAL_ANALYSIS_TASK_NAME,
-                task_template__is_active=True,
-                treatment_plant_id=plant_id,
-                week__start_date__lte=current_date,
-                week__end_date__gte=current_date,
-            )
-            .order_by("-week__start_date", "-created_at")
+        laboratory_section = Section.objects.filter(
+            treatment_plant_id=plant_id,
+            name__iexact="Laboratory",
+            is_active=True,
+        ).order_by("pk").first()
+        if laboratory_section is None:
+            return get_user_model().objects.none()
+
+        active_shift = Shift.get_shift_for_time(now, treatment_plant=plant_id)
+        if active_shift is None or not ShiftSectionRequirement.objects.filter(
+            shift_id=active_shift.pk,
+            section_id=laboratory_section.pk,
+            section__is_active=True,
+        ).exists():
+            return get_user_model().objects.none()
+
+        roster_date = now.date()
+        if active_shift.is_overnight and now.time() < active_shift.end_time:
+            roster_date -= timedelta(days=1)
+
+        task_queryset = WeeklyDutyTask.objects.filter(
+            task_template__name__iexact=self.CHEMICAL_ANALYSIS_TASK_NAME,
+            task_template__is_active=True,
+            treatment_plant_id=plant_id,
+            section_id=laboratory_section.pk,
+            week__start_date__lte=roster_date,
+            week__end_date__gte=roster_date,
+            week__schedule__treatment_plant_id=F("treatment_plant_id"),
+            week__schedule__section_id=F("section_id"),
+            section__is_active=True,
         )
-        if section_id:
-            task_queryset = task_queryset.filter(section_id=section_id)
         if not task_queryset.exists():
             return get_user_model().objects.none()
 
-        assignment_queryset = DailyTaskAssignment.objects.filter(
-                task__in=task_queryset,
-                date=current_date,
-                user__is_active=True,
-                shift__is_deleted=False,
-            )
-        assignment_queryset = assignment_queryset.filter(
-            Q(user__is_superuser=True)
-            | Q(user__assigned_treatment_plant_id=plant_id)
-        )
-        if section_id:
-            assignment_queryset = assignment_queryset.filter(
-                Q(user__is_superuser=True) | Q(user__section_id=section_id)
-            )
-        assignments = (
-            assignment_queryset.filter(
-                Q(user__is_superuser=True)
-                | Q(
-                    user__groups__permissions__content_type__app_label="ca",
-                    user__groups__permissions__codename="start_chemical_analysis",
-                )
-                | Q(
-                    user__user_permissions__content_type__app_label="ca",
-                    user__user_permissions__codename="start_chemical_analysis",
-                )
-            )
-            .filter(
-                Q(
-                    shift__start_time__lte=current_time,
-                    shift__end_time__gt=current_time,
-                )
-                | (
-                    Q(shift__start_time__gt=models.F("shift__end_time"))
-                    & (
-                        Q(shift__start_time__lte=current_time)
-                        | Q(shift__end_time__gt=current_time)
-                    )
-                )
-            )
-            .values_list("user_id", flat=True)
-            .distinct()
-        )
+        unavailable_supervisors = ShiftAssignment.objects.filter(
+            shift_id=active_shift.pk,
+            date=roster_date,
+            is_deleted=False,
+            temp_supervisor_id__isnull=False,
+            temp_supervisor_start__lte=now,
+            temp_supervisor_end__gt=now,
+        ).values("temp_supervisor_id")
+        on_shift_users = ShiftAssignment.objects.filter(
+            shift_id=active_shift.pk,
+            date=roster_date,
+            is_deleted=False,
+            shift__is_deleted=False,
+            staff__is_active=True,
+            staff__assigned_treatment_plant_id=plant_id,
+            staff__section_id=laboratory_section.pk,
+            attendance_status__in=(
+                ShiftAssignment.ATTENDANCE_PRESENT,
+                ShiftAssignment.ATTENDANCE_LATE,
+            ),
+        ).exclude(
+            staff_id__in=unavailable_supervisors,
+        ).values("staff_id")
 
-        candidates = (
-            get_user_model().objects
-            .filter(
-                pk__in=assignments,
+        weekly_task_owners = DailyTaskAssignment.objects.filter(
+            task__in=task_queryset,
+            date__gte=F("task__week__start_date"),
+            date__lte=F("task__week__end_date"),
+            user_id__in=on_shift_users,
+            user__is_active=True,
+            user__assigned_treatment_plant_id=plant_id,
+            user__section_id=laboratory_section.pk,
+        ).values_list("user_id", flat=True).distinct()
+
+        candidates = self.eligible_analysts(
+            get_user_model().objects.filter(
+                pk__in=weekly_task_owners,
                 is_active=True,
-            )
-            .filter(
-                Q(is_superuser=True)
-                | Q(assigned_treatment_plant_id=plant_id)
+                assigned_treatment_plant_id=plant_id,
+                section_id=laboratory_section.pk,
             )
         )
-        if section_id:
-            candidates = candidates.filter(Q(is_superuser=True) | Q(section_id=section_id))
-        candidates = self.eligible_analysts(candidates)
         return candidates.annotate(
             active_ca_workload=Count(
                 "performed_chemical_analysis_processes",
